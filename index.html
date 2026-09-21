@@ -216,23 +216,21 @@ const engagement = p => p.reactions + p.comments + p.shares;
 const sumEng = ps => ps.reduce((s, p) => s + engagement(p), 0);
 const esc = s => String(s).replace(/</g, '&lt;');
 
-// fallback เมื่อแท็บไม่มีวันที่โพสต์ให้ดู — ชื่อแท็บคือวันจันทร์ของสัปดาห์ที่ scraper รัน ข้อมูลคือ 7 วันก่อนหน้า
-function weekLabel(name) {
-  const d = new Date(name);
-  if (isNaN(d)) return name;
-  d.setDate(d.getDate() - 7);
-  const end = new Date(d); end.setDate(end.getDate() + 6);
-  return `${d.getDate()} ${THAI_MONTHS[d.getMonth()]} – ${end.getDate()} ${THAI_MONTHS[end.getMonth()]}`;
+// แท็บของ n8n เป็น "หน้าต่างย้อนหลัง 7 วัน" นับจากวันที่รัน ไม่ใช่สัปดาห์ปฏิทิน จึงมักเหลื่อมกับแท็บก่อนหน้า
+// (เช่น แท็บที่รันวันจันทร์นี้ อาจดึงโพสต์ย้อนไปถึงวันจันทร์ที่แล้วซ้ำกับแท็บก่อน) — ฟังก์ชันด้านล่างนี้
+// จึงปัดวันที่โพสต์ (เวลาไทย) ให้เป็น "วันจันทร์ของสัปดาห์นั้น" เพื่อจัดกลุ่มเป็นสัปดาห์ปฏิทินจริง จันทร์–อาทิตย์
+// ไม่ยึดตามชื่อ/ขอบเขตของแท็บอีกต่อไป
+function mondayOf(t) {
+  const f = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(t);
+  const y = +f.find(x => x.type === 'year').value, m = +f.find(x => x.type === 'month').value, d = +f.find(x => x.type === 'day').value;
+  const utcMid = Date.UTC(y, m - 1, d);
+  const dow = new Date(utcMid).getUTCDay();               // 0=อาทิตย์ .. 6=เสาร์
+  const diff = (dow === 0 ? -6 : 1 - dow);                 // ถอยไปวันจันทร์ของสัปดาห์นั้น
+  return new Date(utcMid + diff * 86400000);
 }
-
-// ป้ายช่วงวันที่จากวันโพสต์จริง เก่าสุด–ใหม่สุด (เวลาไทย)
-function rangeLabel(startMs, endMs) {
-  const dm = t => {
-    const f = new Intl.DateTimeFormat('en-US', { timeZone: TZ, day: 'numeric', month: 'numeric' }).formatToParts(t);
-    return { d: +f.find(x => x.type === 'day').value, m: +f.find(x => x.type === 'month').value - 1 };
-  };
-  const a = dm(startMs), b = dm(endMs);
-  return `${a.d} ${THAI_MONTHS[a.m]} – ${b.d} ${THAI_MONTHS[b.m]}`;
+function weekRangeLabel(monday) {
+  const sunday = new Date(monday.getTime() + 6 * 86400000);
+  return `${monday.getUTCDate()} ${THAI_MONTHS[monday.getUTCMonth()]} – ${sunday.getUTCDate()} ${THAI_MONTHS[sunday.getUTCMonth()]}`;
 }
 
 async function loadAllTabs() {
@@ -242,17 +240,24 @@ async function loadAllTabs() {
   const res = await fetch(`${XLSX_URL}&_=${Date.now()}`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`โหลดชีตไม่สำเร็จ: HTTP ${res.status}`);
   const wb = XLSX.read(await res.arrayBuffer(), { type: 'array' });
-  const parsed = wb.SheetNames.map(name => {
+
+  // 1) รวมโพสต์จากทุกแท็บเป็นก้อนเดียว แล้วตัดโพสต์ซ้ำออกด้วย postId/url (แท็บที่หน้าต่างเหลื่อมกัน
+  //    อาจดึงโพสต์เดิมซ้ำมาสองรอบ) — เก็บรายการแรกที่เจอไว้
+  const seen = new Map();
+  let rawRowCount = 0;
+  wb.SheetNames.forEach(name => {
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '' });
-    const tabName = String(name).replace(/^=/, '');
-    const posts = rows
+    rawRowCount += rows.length;
+    rows
       .filter(r => r.pageName && !r.error)                 // ตัดแถว error ของ scraper
-      .map(r => {
+      .forEach(r => {
         const pg = String(r.pageName);
         if (!DISPLAY[pg]) {
           try { DISPLAY[pg] = (JSON.parse(r.user).name || pg).slice(0, 22); } catch { DISPLAY[pg] = pg; }
         }
-        return {
+        const key = String(r.postId || r.url || r.facebookUrl || `${pg}|${r.time}`);
+        if (seen.has(key)) return;                         // เจอโพสต์นี้จากแท็บอื่นไปแล้ว ข้าม
+        seen.set(key, {
           page: pg, brand: DISPLAY[pg],
           time: new Date(r.time),
           reactions: Math.max(num(r.topReactionsCount), num(r.likes)),
@@ -262,15 +267,30 @@ async function loadAllTabs() {
           views: Math.max(num(r.viewsCount), num(r.videoPostViewCount)),
           isVideo: r.isVideo === true || r.isVideo === 'true' || num(r.videoPostViewCount) > 0,
           text: String(r.text || ''), url: String(r.url || ''),
-        };
+        });
       });
-    const times = posts.map(p => p.time.getTime()).filter(t => !isNaN(t));
-    const label = times.length ? rangeLabel(Math.min(...times), Math.max(...times)) : weekLabel(tabName);
-    posts.forEach(p => p.week = label);
-    console.info(`[sheet] tab "${tabName}": ${rows.length} raw rows -> ${posts.length} valid posts`);
-    return { name: tabName, label, posts };
-  }).filter(w => w.posts.length > 0);
-  parsed.sort((a, b) => new Date(b.name) - new Date(a.name));
+  });
+
+  // 2) จัดกลุ่มโพสต์ทั้งหมดเป็นสัปดาห์ปฏิทินจริง (จันทร์–อาทิตย์ เวลาไทย) ไม่ทับกันอีกต่อไป
+  const buckets = new Map();   // key: 'YYYY-MM-DD' ของวันจันทร์ -> {monday, posts:[]}
+  seen.forEach(p => {
+    if (isNaN(p.time)) return;
+    const monday = mondayOf(p.time);
+    const key = monday.toISOString().slice(0, 10);
+    if (!buckets.has(key)) buckets.set(key, { monday, posts: [] });
+    buckets.get(key).posts.push(p);
+  });
+
+  const parsed = [...buckets.values()]
+    .map(({ monday, posts }) => {
+      const label = weekRangeLabel(monday);
+      posts.forEach(p => p.week = label);
+      return { name: monday.toISOString().slice(0, 10), label, posts };
+    })
+    .filter(w => w.posts.length > 0)
+    .sort((a, b) => new Date(b.name) - new Date(a.name));    // ใหม่สุดก่อน
+
+  console.info(`[sheet] ${wb.SheetNames.length} แท็บ, ${rawRowCount} แถวดิบ -> ${seen.size} โพสต์ไม่ซ้ำ -> ${parsed.length} สัปดาห์ปฏิทิน`);
   const brands = [...new Set(parsed.flatMap(w => w.posts.map(p => p.brand)))].sort();
   brands.forEach((b, i) => brandColor[b] = brandColor[b] || BRAND_COLORS[b] || PALETTE[i % PALETTE.length]);
   return parsed;
