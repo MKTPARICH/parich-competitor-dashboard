@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Facebook Competitor Intelligence v2</title>
+<style>body{margin:0;background:#0b0e1c;color:#e6e9f8;font-family:-apple-system,"Segoe UI",Roboto,"Noto Sans Thai",sans-serif}#v2boot{padding:48px;text-align:center;color:#8b93b8}</style>
+</head>
+<body>
+<div id="v2boot">⏳ กำลังโหลด Dashboard v2…</div>
+<!--
+  Dashboard v2 = หน้าเดิม (index.html) + ส่วนเสริม Content Intel
+  ไฟล์นี้ไม่แก้ index.html — โหลดหน้าเดิมมาทั้งหน้าแล้วต่อท้ายด้วยส่วนเสริมด้านล่าง
+  ถ้าต้องการยกเลิก v2 แค่ลบไฟล์นี้ทิ้ง
+-->
+<script id="v2-addon" type="text/plain">
+/* ===== Parich Competitor Dashboard — v2 add-on =====
+   ส่วนเสริมที่ต่อท้ายหน้าเดิม: ไม่แก้โค้ดเดิม ถ้าส่วนนี้ error ส่วนเดิมยังทำงานปกติ
+   - แท็บใหม่ "🧠 Content Intel" + ปุ่มตัดโพสต์ชิงโชค
+   - ใช้ AI tag จาก n8n v2 (คอลัมน์ ai_*) ถ้ามี / ถ้ายังไม่มีใช้กฎ keyword แทน
+   - อ่าน tab followers_history เพื่อคำนวณ Engagement Rate
+*/
+(function () {
+  'use strict';
+  const V2 = window.V2 = { exGiveaway: false, ai: new Map(), followers: [], extrasLoaded: false, extrasError: null };
+  const COLORS = ['#7c6cf2', '#34d399', '#facc15', '#f26c8d', '#38bdf8', '#fb923c', '#a78bfa', '#4ade80', '#2dd4bf', '#f87171', '#94a3b8'];
+  const PILLARS = ['ความรู้/เทคนิค', 'ขายสินค้า/โปรโมทสูตร', 'โปรโมชั่น/ส่วนลด', 'ชิงโชค/Giveaway', 'สะสมแต้ม/Loyalty', 'รีวิว/เกษตรกรตัวจริง', 'กิจกรรม/อีเวนต์', 'Lifestyle/เทศกาล', 'ข่าวสาร/ประกาศ', 'อื่นๆ'];
+  const CTAS = ['LINE', 'Inbox/Messenger', 'โทร', 'เว็บไซต์', 'ร้านค้า/ตัวแทน', 'คอมเมนต์/แชร์', 'ไม่มี CTA'];
+  const TH_MON = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+
+  const E = p => (+p.reactions || 0) + (+p.comments || 0) + (+p.shares || 0);
+  const esc2 = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmtN = v => { v = +v || 0; return v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : (Math.round(v * 10) / 10).toLocaleString(); };
+  const median = a => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+  const colorOf = b => ((typeof BRAND_COLORS === "object" && BRAND_COLORS[b])) || (typeof brandColor === 'object' && brandColor[b]) || '#7c6cf2';
+  const W = () => (typeof weeks !== 'undefined' && Array.isArray(weeks)) ? weeks : [];
+  const normUrl = u => String(u || '').split('?')[0].replace(/\/+$/, '').toLowerCase();
+
+  /* ---------- Rule-based fallback tagging ---------- */
+  const RX = {
+    loyalty: /สะสมแต้ม|แต้มสะสม|สแกน|คิวอาร์|qr ?code|\bqr\b|แลกของ|แลกรางวัล|แลกแต้ม/i,
+    giveaway: /ลุ้นรับ|ลุ้นรางวัล|ลุ้นโชค|ชิงรางวัล|ชิงโชค|แจกฟรี|แจกของ|กติกา|ผู้โชคดี|ประกาศรางวัล|คอมเมนต์.{0,20}(รับ|ลุ้น)|แชร์.{0,20}ลุ้น|giveaway/i,
+    promo: /โปรโมชั่น|โปรฯ|ลดราคา|ส่วนลด|ราคาพิเศษ|ซื้อ.{0,10}แถม|แถมฟรี|ลด \d|ราคาเพียง/i,
+    knowledge: /เคล็ดลับ|เคล็ด\(ไม่\)ลับ|วิธี|เทคนิค|รู้หรือไม่|ทำไม|อาการ|ขาดธาตุ|โรค|แมลง|ระยะ.{0,10}(ใส่|ให้)|ควรใส่|การใส่ปุ๋ย|ความรู้/i,
+    review: /รีวิว|เสียงจากเกษตรกร|เกษตรกรตัวจริง|ผลลัพธ์จริง|ใช้จริง|ลูกค้าใช้|พี่น้องเกษตรกร.{0,20}ใช้แล้ว/i,
+    event: /งานแสดง|อีเวนต์|กิจกรรม|บูธ|สัมมนา|อบรม|ประชุม|ลงพื้นที่|เปิดตัว|ออกงาน/i,
+    lifestyle: /สวัสดีปีใหม่|วันแม่|วันพ่อ|สงกรานต์|ลอยกระทง|ออกพรรษา|เข้าพรรษา|เทศกาล|วันหยุด|ตรุษจีน|ขอให้.{0,15}(สุข|โชค)|สุขสันต์/i,
+    news: /ประกาศ|แจ้ง(ให้ทราบ|เปลี่ยน)|หยุดทำการ|ข่าว/i,
+    product: /สูตร|\b\d{1,2}-\d{1,2}-\d{1,2}\b|ปุ๋ย/i,
+  };
+  const CROP_RX = [
+    ['ข้าว', /นาข้าว|ข้าวนาปี|ข้าวนาปรัง|ต้นข้าว|ข้าวหอม|ข้าวเหนียว|ปลูกข้าว|ชาวนา|ใส่ปุ๋ยข้าว|ข้าว(?!โพด)/],
+    ['มันสำปะหลัง', /มันสำปะหลัง|หัวมัน|ไร่มัน|ปลูกมัน|มันฯ/],
+    ['อ้อย', /อ้อย/],
+    ['ข้าวโพด', /ข้าวโพด/],
+    ['ยางพารา', /ยางพารา|สวนยาง|น้ำยาง|ต้นยาง/],
+    ['ปาล์มน้ำมัน', /ปาล์ม/],
+    ['ทุเรียน', /ทุเรียน/],
+    ['ลำไย', /ลำไย/],
+    ['มะม่วง', /มะม่วง/],
+    ['ส้ม/มะนาว', /ส้มโอ|ส้มเขียวหวาน|มะนาว|ส้ม(?!ตำ)/],
+    ['ผัก', /ผัก|พริก|มะเขือ|แตงกวา|คะน้า|กะหล่ำ|ผักสลัด/],
+    ['ไม้ผลอื่นๆ', /มังคุด|เงาะ|มะพร้าว|ไม้ผล|กล้วย|สับปะรด|มะละกอ/],
+    ['ไฮโดรโปนิกส์', /ไฮโดร|hydro/i],
+  ];
+  function ruleTag(p) {
+    const t = String(p.text || '');
+    // ตัด hashtag ออกก่อน (บางแบรนด์ใส่ hashtag แคมเปญ เช่น #สแกนแล้วรวย ทุกโพสต์) แล้วจัดหมวดจาก "ช่วงต้นโพสต์" เป็นหลัก
+    const body = t.replace(/#\S+/g, ' ');
+    const head = body.slice(0, 300);
+    const pick = (s, withGive) => {
+      if (withGive && RX.loyalty.test(s)) return 'สะสมแต้ม/Loyalty';
+      if (withGive && RX.giveaway.test(s)) return 'ชิงโชค/Giveaway';
+      if (RX.promo.test(s)) return 'โปรโมชั่น/ส่วนลด';
+      if (RX.review.test(s)) return 'รีวิว/เกษตรกรตัวจริง';
+      if (RX.knowledge.test(s)) return 'ความรู้/เทคนิค';
+      if (RX.event.test(s)) return 'กิจกรรม/อีเวนต์';
+      if (RX.lifestyle.test(s)) return 'Lifestyle/เทศกาล';
+      if (RX.news.test(s)) return 'ข่าวสาร/ประกาศ';
+      if (RX.product.test(s)) return 'ขายสินค้า/โปรโมทสูตร';
+      return null;
+    };
+    let pillar = 'อื่นๆ';
+    if (body.trim()) pillar = pick(head, true) || pick(body, false) || 'อื่นๆ';
+    const crops = CROP_RX.filter(([, rx]) => rx.test(t)).map(([c]) => c);
+    const formulas = [...new Set(t.match(/\b\d{1,2}-\d{1,2}-\d{1,2}\b/g) || [])];
+    let cta = 'ไม่มี CTA';
+    if (/line|ไลน์|lin\.ee|line\.me|@\w{3,}/i.test(t)) cta = 'LINE';
+    else if (/inbox|m\.me|messenger|ทักแชท|ทักข้อความ|อินบ็อกซ์/i.test(t)) cta = 'Inbox/Messenger';
+    else if (/โทร|tel|\b0\d{1,2}[- ]?\d{3}[- ]?\d{3,4}\b/i.test(t)) cta = 'โทร';
+    else if (/www\.|https?:\/\/|เว็บไซต์|website/i.test(t)) cta = 'เว็บไซต์';
+    else if (/ร้านค้า|ตัวแทนจำหน่าย|ร้านใกล้บ้าน|หาซื้อได้ที่/i.test(t)) cta = 'ร้านค้า/ตัวแทน';
+    else if (/คอมเมนต์|แชร์|กดไลก์|กดไลค์/i.test(t)) cta = 'คอมเมนต์/แชร์';
+    return {
+      pillar, crops: crops.length ? crops : ['ไม่ระบุพืช'], formulas, cta,
+      giveaway: pillar === 'ชิงโชค/Giveaway' || pillar === 'สะสมแต้ม/Loyalty' || RX.giveaway.test(head),
+      src: 'rule',
+    };
+  }
+  function tagOf(p) {
+    if (p.__v2tag) return p.__v2tag;
+    const a = V2.ai.get(normUrl(p.url));
+    let tag;
+    if (a && a.ai_status === 'ok' && a.ai_pillar) {
+      const split = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
+      tag = {
+        pillar: PILLARS.includes(a.ai_pillar) ? a.ai_pillar : 'อื่นๆ',
+        crops: split(a.ai_crop).length ? split(a.ai_crop) : ['ไม่ระบุพืช'],
+        formulas: split(a.ai_formula),
+        cta: a.ai_cta || 'ไม่มี CTA',
+        giveaway: String(a.ai_is_giveaway).toUpperCase() === 'TRUE' || a.ai_is_giveaway === true,
+        src: 'ai',
+      };
+    } else tag = ruleTag(p);
+    try { Object.defineProperty(p, '__v2tag', { value: tag, enumerable: false, configurable: true }); } catch (e) { /* ignore */ }
+    return tag;
+  }
+  function resetTags() { W().forEach(w => w.posts.forEach(p => { try { delete p.__v2tag; } catch (e) { } })); }
+
+  /* ---------- Load extra columns (ai_*) + followers_history from the same Sheet ---------- */
+  async function loadExtras() {
+    try {
+      if (typeof XLSX_URL !== 'string' || typeof XLSX === 'undefined') throw new Error('ไม่พบ XLSX_URL');
+      const res = await fetch(XLSX_URL, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const wb = XLSX.read(await res.arrayBuffer(), { type: 'array' });
+      V2.ai.clear(); V2.followers = [];
+      wb.SheetNames.forEach(name => {
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '' });
+        if (!rows.length) return;
+        if (name === 'followers_history' || ('followers' in rows[0] && 'page_url' in rows[0])) {
+          rows.forEach(r => { if (r.page_url || r.page_handle) V2.followers.push(r); });
+          return;
+        }
+        if (!('ai_pillar' in rows[0])) return;
+        rows.forEach(r => {
+          const k = normUrl(r.url || r.facebookUrl);
+          if (k && r.ai_pillar && !V2.ai.has(k)) V2.ai.set(k, r);
+        });
+      });
+      V2.extrasLoaded = true; V2.extrasError = null;
+    } catch (e) {
+      V2.extrasLoaded = true; V2.extrasError = e.message;
+      console.warn('[v2] loadExtras', e);
+    }
+    resetTags();
+    safeRender();
+  }
+
+  /* ---------- Followers → brand ---------- */
+  function latestFollowersByBrand() {
+    const handleToBrand = {};
+    W().forEach(w => w.posts.forEach(p => { if (p.page) handleToBrand[String(p.page).toLowerCase()] = p.brand; }));
+    const byBrand = {};
+    V2.followers.forEach(r => {
+      const h = String(r.page_handle || '').toLowerCase();
+      let brand = handleToBrand[h];
+      if (!brand) {
+        const u = normUrl(r.page_url);
+        const hit = Object.keys(handleToBrand).find(k => k && u.includes('/' + k));
+        brand = hit ? handleToBrand[hit] : null;
+      }
+      if (!brand) return;
+      const f = +String(r.followers).replace(/[^\d.]/g, '');
+      if (!f) return;
+      (byBrand[brand] ||= []).push({ week: String(r.week_start || r.scraped_at || ''), f, ads: r.running_ads });
+    });
+    const out = {};
+    Object.entries(byBrand).forEach(([b, arr]) => {
+      arr.sort((a, c) => a.week.localeCompare(c.week));
+      const last = arr[arr.length - 1], first = arr[0];
+      out[b] = { followers: last.f, first: first.f, weeks: arr.length, history: arr, ads: last.ads };
+    });
+    return out;
+  }
+
+  /* ---------- UI scaffold ---------- */
+  function injectStyles() {
+    if (document.getElementById('v2-style')) return;
+    const s = document.createElement('style'); s.id = 'v2-style';
+    s.textContent = `
+      .v2-badge{display:inline-block;font-size:10.5px;padding:2px 8px;border-radius:10px;background:var(--card2,#1a1f3d);color:var(--muted,#8b93b8);border:1px solid var(--border,#262d52);margin-left:6px;vertical-align:middle}
+      .v2-toggle{background:transparent;border:1px solid var(--border,#262d52);color:var(--ink,#e6e9f8);border-radius:20px;padding:7px 14px;font-size:12.5px;cursor:pointer;font-family:inherit;margin-left:6px}
+      .v2-toggle.on{background:#f59e0b;border-color:#f59e0b;color:#111}
+      .v2-note{font-size:12px;color:var(--muted,#8b93b8);margin:6px 0 0}
+      .v2-warn{background:rgba(250,204,21,.08);border:1px solid rgba(250,204,21,.35);color:#fde68a;border-radius:10px;padding:10px 14px;font-size:12.5px}
+      .v2-tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+      .v2-tbl th{color:var(--muted,#8b93b8);font-weight:600;text-align:right;padding:8px 8px;border-bottom:1px solid var(--border,#262d52);white-space:nowrap;cursor:default}
+      .v2-tbl th:first-child,.v2-tbl td:first-child{text-align:left}
+      .v2-tbl td{padding:7px 8px;border-bottom:1px solid rgba(38,45,82,.6);text-align:right;white-space:nowrap}
+      .v2-tbl tr.me td{background:rgba(251,146,60,.12);font-weight:700}
+      .v2-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:middle}
+      .v2-heat td.h{text-align:center;min-width:44px;font-variant-numeric:tabular-nums}
+      .v2-scroll{overflow-x:auto}
+      .v2-rank{font-size:11px;color:var(--muted,#8b93b8);font-weight:400}
+      .v2-insight{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+      .v2-insight div{background:var(--card2,#1a1f3d);border:1px solid var(--border,#262d52);border-radius:10px;padding:10px 14px;font-size:13px;line-height:1.55}
+      @media (max-width:900px){ #page-v2 .grid-2{grid-template-columns:1fr} }
+    `;
+    document.head.appendChild(s);
+  }
+  // หน้าเดิม render แถบเมนู (#tabs) ใหม่ทุกครั้ง → ต้องเติมปุ่มของ v2 กลับทุกรอบ
+  function ensureNav() {
+    const nav = document.getElementById('tabs');
+    if (!nav) return;
+    const cur = (typeof activeTab !== 'undefined') ? activeTab : '';
+    let btn = nav.querySelector('[data-tab="v2"]');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.className = 'tab-btn'; btn.dataset.tab = 'v2'; btn.textContent = '🧠 Content Intel';
+      btn.onclick = () => setTab('v2');
+      nav.appendChild(btn);
+    }
+    btn.classList.toggle('active', cur === 'v2');
+    let tg = document.getElementById('v2-giveaway-toggle');
+    if (!tg) {
+      tg = document.createElement('button');
+      tg.className = 'v2-toggle'; tg.id = 'v2-giveaway-toggle'; tg.title = 'ตัดโพสต์ชิงโชค/สะสมแต้มออกจากทุกกราฟ เพื่อดู Engagement ที่ไม่ถูกดันด้วยของรางวัล';
+      tg.onclick = () => { V2.exGiveaway = !V2.exGiveaway; renderAll(); };
+      nav.appendChild(tg);
+    }
+    tg.classList.toggle('on', V2.exGiveaway);
+    tg.textContent = '🎁 ตัดโพสต์ชิงโชค: ' + (V2.exGiveaway ? 'เปิด' : 'ปิด');
+  }
+  function injectScaffold() {
+    ensureNav();
+    if (document.getElementById('page-v2')) return true;
+    if (!document.querySelector('.tab-page')) return false;
+    const anyPage = document.querySelector('.tab-page');
+    const page = document.createElement('div');
+    page.className = 'tab-page'; page.id = 'page-v2';
+    page.innerHTML = `
+      <div class="section-title">🧠 Content Intelligence <span class="v2-badge" id="v2-src"></span></div>
+      <div id="v2-status"></div>
+      <div class="kpis" id="v2-kpis"></div>
+      <div class="card"><h2>💡 Quick Insights</h2><div class="v2-insight" id="v2-insights"></div></div>
+      <div class="card"><h2>🟠 Parich Benchmark — เทียบทุกแบรนด์ <span class="v2-rank">(คลิกหัวคอลัมน์เพื่อเรียง)</span></h2>
+        <div class="v2-scroll"><table class="v2-tbl" id="v2-bench"></table></div>
+        <p class="v2-note">Median = ค่ากลาง (ไม่ถูกโพสต์ไวรัลตัวเดียวดึง) · ER = Median Eng ÷ Followers · ถ้ายังไม่มีข้อมูล Followers จะแสดง –</p></div>
+      <div class="grid-2">
+        <div class="card"><h2>🧩 Content Pillar — สัดส่วนโพสต์ต่อแบรนด์ (%)</h2><div class="chart-wrap" style="height:340px"><canvas id="v2PillarBrand"></canvas></div></div>
+        <div class="card"><h2>⚡ Median Engagement ตาม Pillar</h2><div class="chart-wrap" style="height:340px"><canvas id="v2PillarEng"></canvas></div></div>
+      </div>
+      <div class="card"><h2>🌾 พืช × เดือน — จำนวนโพสต์ (ทุกแบรนด์ในตัวกรอง)</h2><div class="v2-scroll" id="v2-cropMonth"></div>
+        <p class="v2-note">ใช้วางแผน Content ตามฤดูกาล: คู่แข่งพูดถึงพืชไหนเดือนไหน</p></div>
+      <div class="grid-2">
+        <div class="card"><h2>🌱 พืชที่แต่ละแบรนด์โฟกัส</h2><div class="v2-scroll" id="v2-cropBrand"></div></div>
+        <div class="card"><h2>🧪 สูตรปุ๋ยที่ถูกพูดถึงบ่อย (Top 12)</h2><div class="chart-wrap" style="height:320px"><canvas id="v2Formula"></canvas></div></div>
+      </div>
+      <div class="grid-2">
+        <div class="card"><h2>📣 CTA Mix — ชวนลูกค้าไปช่องทางไหน</h2><div class="chart-wrap" style="height:320px"><canvas id="v2Cta"></canvas></div></div>
+        <div class="card"><h2>👥 Followers ล่าสุด</h2><div class="chart-wrap" style="height:320px"><canvas id="v2Followers"></canvas></div><p class="v2-note" id="v2-follow-note"></p></div>
+      </div>
+    `;
+    (anyPage ? anyPage.parentElement : document.body).appendChild(page);
+    return true;
+  }
+
+  /* ---------- Render ---------- */
+  function setStatus(posts) {
+    const nAi = posts.filter(p => tagOf(p).src === 'ai').length;
+    const src = document.getElementById('v2-src');
+    src.textContent = posts.length ? (nAi === posts.length ? 'AI tag 100%' : nAi ? `AI tag ${Math.round(nAi / posts.length * 100)}% · Keyword ${Math.round((posts.length - nAi) / posts.length * 100)}%` : 'Keyword tag (รอ AI tag จาก n8n v2)') : '';
+    const st = document.getElementById('v2-status');
+    const msgs = [];
+    if (!V2.extrasLoaded) msgs.push('⏳ กำลังโหลดข้อมูล AI tag / Followers…');
+    else if (V2.extrasError) msgs.push('⚠️ โหลดข้อมูลเสริมไม่สำเร็จ (' + esc2(V2.extrasError) + ') — ใช้ Keyword tag แทน');
+    if (V2.extrasLoaded && !V2.followers.length) msgs.push('ℹ️ ยังไม่มี tab <b>followers_history</b> — ER จะขึ้นหลัง n8n v2 รันครั้งแรก');
+    if (V2.extrasLoaded && posts.length && !nAi) msgs.push('ℹ️ หมวดหมู่ตอนนี้มาจาก Keyword (ประมาณการ) — โพสต์ที่ n8n v2 ติด AI tag แล้วจะแม่นขึ้นอัตโนมัติ');
+    st.innerHTML = msgs.length ? `<div class="v2-warn">${msgs.join('<br>')}</div>` : '';
+  }
+
+  function brandStats(posts, fol) {
+    const weeksN = Math.max(1, new Set(posts.map(p => p.week)).size || (activeWeek === 'ALL' ? W().length : 1));
+    const by = {};
+    posts.forEach(p => { (by[p.brand] ||= []).push(p); });
+    return Object.entries(by).map(([b, ps]) => {
+      const engs = ps.map(E);
+      const tags = ps.map(tagOf);
+      const pc = {}; tags.forEach(t => pc[t.pillar] = (pc[t.pillar] || 0) + 1);
+      const topP = Object.entries(pc).sort((a, c) => c[1] - a[1])[0];
+      const med = median(engs);
+      const f = fol[b]?.followers || 0;
+      return {
+        brand: b, n: ps.length, perWeek: ps.length / weeksN,
+        avg: engs.reduce((s, v) => s + v, 0) / ps.length, med,
+        er: f ? med / f * 100 : null, followers: f || null,
+        video: ps.filter(p => p.isVideo).length / ps.length * 100,
+        give: tags.filter(t => t.giveaway).length / ps.length * 100,
+        shareRate: ps.reduce((s, p) => s + (+p.shares || 0), 0) / ps.length,
+        topPillar: topP ? topP[0] : '-',
+      };
+    });
+  }
+
+  let benchSort = { key: 'med', dir: -1 };
+  function renderBench(stats) {
+    const cols = [
+      ['brand', 'แบรนด์'], ['n', 'โพสต์'], ['perWeek', 'โพสต์/สัปดาห์'], ['avg', 'Avg Eng'], ['med', 'Median Eng'],
+      ['followers', 'Followers'], ['er', 'ER %'], ['shareRate', 'Share/โพสต์'], ['video', 'วิดีโอ %'], ['give', 'ชิงโชค %'], ['topPillar', 'Pillar หลัก'],
+    ];
+    const rows = [...stats].sort((a, b) => {
+      const k = benchSort.key, x = a[k] ?? -1, y = b[k] ?? -1;
+      return typeof x === 'string' ? benchSort.dir * x.localeCompare(y) : benchSort.dir * (x - y);
+    });
+    const rankOf = k => { const s = [...stats].filter(r => r[k] != null).sort((a, b) => b[k] - a[k]); const i = s.findIndex(r => r.brand === 'Parich'); return i >= 0 ? `#${i + 1}/${s.length}` : ''; };
+    const cell = (r, k) => {
+      const v = r[k];
+      if (k === 'brand') return `<span class="v2-dot" style="background:${colorOf(v)}"></span>${esc2(v)}`;
+      if (v == null) return '–';
+      if (k === 'er') return v.toFixed(2) + '%';
+      if (k === 'video' || k === 'give') return Math.round(v) + '%';
+      if (k === 'perWeek' || k === 'shareRate') return v.toFixed(1);
+      if (k === 'topPillar') return esc2(v);
+      return fmtN(v);
+    };
+    const tbl = document.getElementById('v2-bench');
+    tbl.innerHTML = `<thead><tr>${cols.map(([k, l]) => `<th data-k="${k}" style="cursor:pointer">${l}${benchSort.key === k ? (benchSort.dir < 0 ? ' ▼' : ' ▲') : ''}</th>`).join('')}</tr></thead>
+      <tbody>${rows.map(r => `<tr class="${r.brand === 'Parich' ? 'me' : ''}">${cols.map(([k]) => `<td>${cell(r, k)}</td>`).join('')}</tr>`).join('')}</tbody>
+      ${stats.some(r => r.brand === 'Parich') ? `<tfoot><tr><td class="v2-rank">อันดับ Parich</td>${cols.slice(1).map(([k]) => `<td class="v2-rank">${['topPillar', 'give'].includes(k) ? '' : rankOf(k)}</td>`).join('')}</tr></tfoot>` : ''}`;
+    tbl.querySelectorAll('th').forEach(th => th.onclick = () => {
+      const k = th.dataset.k; benchSort = { key: k, dir: benchSort.key === k ? -benchSort.dir : -1 }; renderBench(stats);
+    });
+  }
+
+  function renderKpis2(posts, stats, fol) {
+    const engs = posts.map(E);
+    const give = posts.filter(p => tagOf(p).giveaway);
+    const nonGive = posts.filter(p => !tagOf(p).giveaway).map(E);
+    const me = stats.find(s => s.brand === 'Parich');
+    const avgAll = median(stats.map(r => r.med)); // ค่ากลางของ Median ทุกแบรนด์ (ไม่ถูกแบรนด์ outlier ดึง)
+    const k = [
+      ['📏 Median Eng/โพสต์', fmtN(median(engs)), 'Avg ' + fmtN(engs.reduce((s, v) => s + v, 0) / (engs.length || 1)), '#7c6cf2'],
+      ['🎁 โพสต์ชิงโชค/สะสมแต้ม', give.length, (posts.length ? Math.round(give.length / posts.length * 100) : 0) + '% ของโพสต์ · ' + (engs.length ? Math.round(give.reduce((s, p) => s + E(p), 0) / (engs.reduce((s, v) => s + v, 0) || 1) * 100) : 0) + '% ของ Eng', '#f59e0b'],
+      ['🧹 Median Eng (ไม่รวมชิงโชค)', fmtN(median(nonGive)), 'Engagement ที่ไม่ได้มาจากของรางวัล', '#34d399'],
+      ['🟠 Parich Median Eng', me ? fmtN(me.med) : '–', me ? (me.med >= avgAll ? '▲ สูงกว่า' : '▼ ต่ำกว่า') + ' ค่ากลางของทุกแบรนด์ (' + fmtN(avgAll) + ')' : 'ไม่มี Parich ในตัวกรอง', '#fb923c'],
+      ['👥 Parich Followers', fol.Parich ? fmtN(fol.Parich.followers) : '–', fol.Parich && fol.Parich.weeks > 1 ? ((fol.Parich.followers - fol.Parich.first) >= 0 ? '+' : '') + fmtN(fol.Parich.followers - fol.Parich.first) + ' ตั้งแต่เริ่มเก็บ' : 'รอข้อมูลจาก n8n v2', '#38bdf8'],
+      ['📈 Parich ER', me && me.er != null ? me.er.toFixed(2) + '%' : '–', 'Median Eng ÷ Followers', '#f26c8d'],
+    ];
+    document.getElementById('v2-kpis').innerHTML = k.map(([l, v, s, c]) =>
+      `<div class="kpi" style="border-top-color:${c}"><div class="label">${l}</div><div class="value" style="color:${c}">${v}</div><div class="sub">${s}</div></div>`).join('');
+  }
+
+  function renderInsights(posts, stats) {
+    const box = document.getElementById('v2-insights');
+    const out = [];
+    if (!posts.length) { box.innerHTML = '<div>ไม่มีโพสต์ในตัวกรองนี้</div>'; return; }
+    const pillarMed = {};
+    posts.forEach(p => { (pillarMed[tagOf(p).pillar] ||= []).push(E(p)); });
+    const pm = Object.entries(pillarMed).filter(([, a]) => a.length >= 5).map(([k, a]) => [k, median(a), a.length]).sort((a, b) => b[1] - a[1]);
+    if (pm.length) out.push(`🏆 Pillar ที่ได้ Engagement ดีที่สุด (โพสต์ ≥5): <b>${esc2(pm[0][0])}</b> — Median ${fmtN(pm[0][1])} จาก ${pm[0][2]} โพสต์`);
+    const me = stats.find(s => s.brand === 'Parich');
+    const lead = [...stats].sort((a, b) => b.med - a.med)[0];
+    if (me && lead && lead.brand !== 'Parich') out.push(`🟠 Parich Median ${fmtN(me.med)} vs ผู้นำ <b>${esc2(lead.brand)}</b> ${fmtN(lead.med)} (ห่าง ${lead.med ? Math.round((1 - me.med / lead.med) * 100) : 0}%) · Pillar หลักของผู้นำ: ${esc2(lead.topPillar)}`);
+    if (me) {
+      const myP = {}; posts.filter(p => p.brand === 'Parich').forEach(p => { const t = tagOf(p).pillar; myP[t] = (myP[t] || 0) + 1; });
+      const gap = pm.find(([k]) => !myP[k] || myP[k] / (me.n || 1) < 0.05);
+      if (gap) out.push(`🧭 Content Gap: Pillar <b>${esc2(gap[0])}</b> ได้ผลดีในตลาด (Median ${fmtN(gap[1])}) แต่ Parich แทบไม่ทำ (${myP[gap[0]] || 0} โพสต์)`);
+    }
+    const cropN = {}; posts.forEach(p => tagOf(p).crops.forEach(c => { if (c !== 'ไม่ระบุพืช') cropN[c] = (cropN[c] || 0) + 1; }));
+    const topC = Object.entries(cropN).sort((a, b) => b[1] - a[1]).slice(0, 3);
+    if (topC.length) out.push(`🌾 พืชที่ถูกพูดถึงมากที่สุดในช่วงนี้: ${topC.map(([c, n]) => `<b>${esc2(c)}</b> (${n})`).join(', ')}`);
+    const giveHeavy = stats.filter(s => s.give >= 30).map(s => s.brand);
+    if (giveHeavy.length) out.push(`🎁 แบรนด์ที่ใช้ชิงโชค/สะสมแต้มเยอะ (≥30% ของโพสต์): ${giveHeavy.map(esc2).join(', ')} — ลองกดปุ่ม "ตัดโพสต์ชิงโชค" เพื่อดูผลแบบไม่มีของรางวัล`);
+    box.innerHTML = out.map(t => `<div>${t}</div>`).join('') || '<div>ข้อมูลยังไม่พอสำหรับ Insight</div>';
+  }
+
+  function renderPillarCharts(posts) {
+    const brands = [...new Set(posts.map(p => p.brand))];
+    const used = PILLARS.filter(pl => posts.some(p => tagOf(p).pillar === pl));
+    drawChart('v2PillarBrand', {
+      type: 'bar',
+      data: {
+        labels: brands,
+        datasets: used.map((pl, i) => ({
+          label: pl, backgroundColor: COLORS[i % COLORS.length],
+          data: brands.map(b => { const ps = posts.filter(p => p.brand === b); return ps.length ? +(ps.filter(p => tagOf(p).pillar === pl).length / ps.length * 100).toFixed(1) : 0; }),
+        })),
+      },
+      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, scales: { x: { stacked: true, max: 100, ticks: { callback: v => v + '%' } }, y: { stacked: true } }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10.5 } } }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.raw}%` } } } },
+    });
+    const pm = used.map(pl => { const a = posts.filter(p => tagOf(p).pillar === pl).map(E); return [pl, median(a), a.length]; }).sort((a, b) => b[1] - a[1]);
+    drawChart('v2PillarEng', {
+      type: 'bar',
+      data: { labels: pm.map(x => `${x[0]} (${x[2]})`), datasets: [{ label: 'Median Eng', data: pm.map(x => x[1]), backgroundColor: pm.map(x => COLORS[PILLARS.indexOf(x[0]) % COLORS.length]) }] },
+      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } },
+    });
+  }
+
+  function heat(v, max, rgb) { const a = max ? Math.min(1, v / max) : 0; return `background:rgba(${rgb},${(0.08 + a * 0.75).toFixed(2)});color:${a > 0.55 ? '#fff' : 'inherit'}`; }
+  function renderCrops(posts) {
+    const months = [...new Set(posts.map(p => { const d = new Date(p.time); return d.getFullYear() * 100 + d.getMonth(); }))].sort();
+    const crops = {};
+    posts.forEach(p => { const d = new Date(p.time); const m = d.getFullYear() * 100 + d.getMonth(); tagOf(p).crops.forEach(c => { if (c === 'ไม่ระบุพืช') return; (crops[c] ||= {})[m] = (crops[c][m] || 0) + 1; }); });
+    const list = Object.entries(crops).map(([c, o]) => [c, o, Object.values(o).reduce((s, v) => s + v, 0)]).sort((a, b) => b[2] - a[2]);
+    const max = Math.max(1, ...list.flatMap(([, o]) => Object.values(o)));
+    document.getElementById('v2-cropMonth').innerHTML = list.length ? `<table class="v2-tbl v2-heat"><thead><tr><th>พืช</th>${months.map(m => `<th style="text-align:center">${TH_MON[m % 100]} ${String(Math.floor(m / 100) + 543).slice(2)}</th>`).join('')}<th>รวม</th></tr></thead>
+      <tbody>${list.map(([c, o, t]) => `<tr><td>${esc2(c)}</td>${months.map(m => `<td class="h" style="${heat(o[m] || 0, max, '52,211,153')}">${o[m] || ''}</td>`).join('')}<td>${t}</td></tr>`).join('')}</tbody></table>` : '<p class="v2-note">ไม่พบการพูดถึงพืชในโพสต์ช่วงนี้</p>';
+
+    const brands = [...new Set(posts.map(p => p.brand))];
+    const top = list.slice(0, 8).map(x => x[0]);
+    const cnt = (b, c) => posts.filter(p => p.brand === b && tagOf(p).crops.includes(c)).length;
+    const bmax = Math.max(1, ...brands.flatMap(b => top.map(c => cnt(b, c))));
+    document.getElementById('v2-cropBrand').innerHTML = top.length ? `<table class="v2-tbl v2-heat"><thead><tr><th>แบรนด์</th>${top.map(c => `<th style="text-align:center">${esc2(c)}</th>`).join('')}</tr></thead>
+      <tbody>${brands.map(b => `<tr class="${b === 'Parich' ? 'me' : ''}"><td><span class="v2-dot" style="background:${colorOf(b)}"></span>${esc2(b)}</td>${top.map(c => { const v = cnt(b, c); return `<td class="h" style="${heat(v, bmax, '124,108,242')}">${v || ''}</td>`; }).join('')}</tr>`).join('')}</tbody></table>` : '<p class="v2-note">–</p>';
+  }
+
+  function renderFormula(posts) {
+    const f = {};
+    posts.forEach(p => tagOf(p).formulas.forEach(x => { (f[x] ||= {})[p.brand] = (f[x][p.brand] || 0) + 1; }));
+    const top = Object.entries(f).map(([k, o]) => [k, o, Object.values(o).reduce((s, v) => s + v, 0)]).sort((a, b) => b[2] - a[2]).slice(0, 12);
+    const brands = [...new Set(top.flatMap(([, o]) => Object.keys(o)))];
+    drawChart('v2Formula', {
+      type: 'bar',
+      data: { labels: top.map(x => x[0]), datasets: brands.map(b => ({ label: b, backgroundColor: colorOf(b), data: top.map(([, o]) => o[b] || 0) })) },
+      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, scales: { x: { stacked: true }, y: { stacked: true } }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10.5 } } } } },
+    });
+  }
+
+  function renderCta(posts) {
+    const brands = [...new Set(posts.map(p => p.brand))];
+    const used = CTAS.filter(c => posts.some(p => tagOf(p).cta === c));
+    drawChart('v2Cta', {
+      type: 'bar',
+      data: { labels: brands, datasets: used.map((c, i) => ({ label: c, backgroundColor: COLORS[(i + 3) % COLORS.length], data: brands.map(b => { const ps = posts.filter(p => p.brand === b); return ps.length ? +(ps.filter(p => tagOf(p).cta === c).length / ps.length * 100).toFixed(1) : 0; }) })) },
+      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, scales: { x: { stacked: true, max: 100, ticks: { callback: v => v + '%' } }, y: { stacked: true } }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10.5 } } }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.raw}%` } } } },
+    });
+  }
+
+  function renderFollowers(fol) {
+    const rows = Object.entries(fol).sort((a, b) => b[1].followers - a[1].followers);
+    const note = document.getElementById('v2-follow-note');
+    if (!rows.length) {
+      if (charts['v2Followers']) { charts['v2Followers'].destroy(); delete charts['v2Followers']; }
+      note.textContent = 'ยังไม่มีข้อมูล — จะแสดงหลัง n8n "Competitor Dashboard v2" รันครั้งแรก (tab followers_history)';
+      return;
+    }
+    drawChart('v2Followers', {
+      type: 'bar',
+      data: { labels: rows.map(r => r[0]), datasets: [{ label: 'Followers', data: rows.map(r => r[1].followers), backgroundColor: rows.map(r => colorOf(r[0])) }] },
+      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { afterLabel: c => { const r = rows[c.dataIndex][1]; return r.weeks > 1 ? `เปลี่ยนแปลง ${r.followers - r.first >= 0 ? '+' : ''}${(r.followers - r.first).toLocaleString()} (${r.weeks} สัปดาห์)` : ''; } } } } },
+    });
+    const ads = rows.filter(r => String(r[1].ads).toLowerCase() === 'true').map(r => r[0]);
+    note.textContent = `ข้อมูลล่าสุดจาก followers_history${ads.length ? ' · กำลังยิงแอด: ' + ads.join(', ') : ''}`;
+  }
+
+  function renderV2() {
+    if (!injectScaffold()) return;
+    const posts = currentPosts();
+    const fol = latestFollowersByBrand();
+    const stats = brandStats(posts, fol);
+    setStatus(posts);
+    renderKpis2(posts, stats, fol);
+    renderInsights(posts, stats);
+    renderBench(stats);
+    renderPillarCharts(posts);
+    renderCrops(posts);
+    renderFormula(posts);
+    renderCta(posts);
+    renderFollowers(fol);
+  }
+  function safeRender() {
+    try { renderV2(); }
+    catch (e) {
+      console.error('[v2]', e);
+      const st = document.getElementById('v2-status');
+      if (st) st.innerHTML = `<div class="v2-warn">⚠️ ส่วน Content Intel แสดงผลไม่สำเร็จ: ${esc2(e.message)} (แท็บอื่นยังใช้งานได้ปกติ)</div>`;
+    }
+  }
+
+  /* ---------- Hook into the original dashboard (non-destructive) ---------- */
+  function install() {
+    if (typeof renderAll !== 'function' || typeof currentPosts !== 'function') return false;
+    if (window.__v2Installed) return true;
+    window.__v2Installed = true;
+    injectStyles();
+    const _cp = currentPosts;
+    window.currentPosts = currentPosts = function () {
+      const ps = _cp.apply(this, arguments);
+      if (!V2.exGiveaway) return ps;
+      try { return ps.filter(p => !tagOf(p).giveaway); } catch (e) { return ps; }
+    };
+    const _ra = renderAll;
+    window.renderAll = renderAll = function () {
+      const r = _ra.apply(this, arguments);
+      safeRender();
+      if (!V2.extrasLoaded && !V2._loading && W().length) { V2._loading = true; loadExtras(); }
+      return r;
+    };
+    if (W().length) renderAll();
+    return true;
+  }
+  if (!install()) {
+    let tries = 0;
+    const t = setInterval(() => { if (install() || ++tries > 100) clearInterval(t); }, 100);
+  }
+})();
+
+</script>
+<script>
+(async function () {
+  try {
+    var res = await fetch('./index.html?v2=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) res = await fetch('./?v2=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    var html = await res.text();
+    var addon = document.getElementById('v2-addon').textContent;
+    var tag = '<scr' + 'ipt>' + addon + '</scr' + 'ipt>';
+    html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, function () { return tag + '</body>'; }) : html + tag;
+    html = html.replace(/<title>([^<]*)<\/title>/i, function (m, t) { return '<title>' + t + ' v2</title>'; });
+    document.open(); document.write(html); document.close();
+  } catch (e) {
+    document.getElementById('v2boot').innerHTML = '⚠️ โหลด Dashboard v2 ไม่สำเร็จ: ' + e.message + '<br><a style="color:#9d8cff" href="./">เปิด Dashboard เดิม</a>';
+  }
+})();
+</script>
+</body>
+</html>
